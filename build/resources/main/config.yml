@@ -1,0 +1,44 @@
+# StockExchange 配置文件
+
+# 数据库配置
+database:
+  type: MySQL
+  mysql:
+    host: localhost
+    port: 3306
+    database: exchange
+    username: root
+    password: pass
+
+# 交易规则
+trading:
+  price_tick: 0.01           # 最小价格变动单位
+  min_price: 0.01
+  max_price: 99999999.99
+  max_order_quantity: 2304   # 单笔最大数量
+  order_expire_days: 30      # 挂单自动过期天数（0=永不过期）
+  ignore_durability: false   # 是否忽略耐久作为同一品种
+  ignore_tags:               # 序列化时忽略的NBT标签
+    - "Unbreakable"
+    - "Damage"
+
+# 手续费（百分比或固定值，优先使用百分比）
+fees:
+  buy_fee_percent: 0.001     # 买方手续费率（0.1%）
+  sell_fee_percent: 0.001    # 卖方手续费率
+  buy_fee_fixed: 0.0         # 固定手续费（若百分比为0则启用）
+  sell_fee_fixed: 0.0
+  system_account: ""         # 手续费接收账户UUID（空则销毁）
+
+# 涨跌停
+price_limit:
+  enabled: true
+  limit_up_percent: 10.0     # 涨停百分比
+  limit_down_percent: 10.0   # 跌停百分比
+
+# GUI
+gui:
+  update_interval_ticks: 20
+
+# 版本适配（自动检测）
+version: auto

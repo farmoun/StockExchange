@@ -1,0 +1,15 @@
+1.仓库gui点进去需要能看到都有什么物品和多少金币，再选择是否提取
+2./se info和/se gui中的买卖五档和买卖十档显示都显示小数点后两位的价格
+3.[10:31:22 INFO]: 486461 issued server command: /se buy 3 10 7
+[10:31:22 INFO]: [Yum] [Yum 命令监控] 玩家 486461 执行 StockExchange 插件 se buy 3 10 7 命令时发生异常!
+[10:31:22 INFO]: [Yum] 异常名称: java.lang.ClassCastException
+[10:31:22 INFO]: [Yum] 异常说明: class com.mysql.cj.protocol.a.NullValueEncoder cannot be cast to class com.mysql.cj.protocol.ValueEncoder (com.mysql.cj.protocol.a.NullValueEncoder is in unnamed module of loader org.bukkit.plugin.java.PluginClassLoader @7667c9f4; com.mysql.cj.protocol.ValueEncoder is in unnamed module of loader org.bukkit.plugin.java.PluginClassLoader @3cf8293e)
+[10:31:22 INFO]: [Yum] 简易错误信息如下:
+[10:31:22 INFO]: [Yum]     位于 com.mysql.cj.NativeQueryBindValue.setBinding(NativeQueryBindValue.java:152)
+[10:31:22 INFO]: [Yum]     位于 com.mysql.cj.NativeQueryBindings.setNull(NativeQueryBindings.java:410)
+[10:31:22 INFO]: [Yum]     位于 com.mysql.cj.NativeQueryBindings.setString(NativeQueryBindings.java:426)
+[10:31:22 INFO]: [Yum]     位于 com.mysql.cj.jdbc.ClientPreparedStatement.setString(ClientPreparedStatement.java:1714)
+[10:31:22 INFO]: [Yum]     位于 com.github.exchange.storage.MySQLStorageManager.insertEscrow(MySQLStorageManager.java:607)
+>
+
+4.交易自定义物品名字和lore的商品，/se sell时提示背包无该商品

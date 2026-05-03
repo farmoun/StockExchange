@@ -1,0 +1,58 @@
+name: StockExchange
+version: 1.0.0
+main: com.github.exchange.StockExchangePlugin
+depend: [Vault]
+softdepend: []
+author: FarMoun
+description: A realistic stock exchange plugin for Minecraft
+
+commands:
+  se:
+    description: Main stock exchange command
+    aliases: [exchange, ex, stock]
+    usage: "/se <subcommand> [args]"
+  exchange:
+    description: Main stock exchange command (explicit entry for compatibility)
+    usage: "/exchange <subcommand> [args]"
+
+permissions:
+  exchange.*:
+    description: All exchange permissions
+    default: op
+    children:
+      exchange.sell: true
+      exchange.buy: true
+      exchange.market.buy: true
+      exchange.market.sell: true
+      exchange.cancel: true
+      exchange.history: true
+      exchange.info: true
+      exchange.gui: true
+      exchange.admin: true
+  exchange.sell:
+    description: Allow selling items
+    default: true
+  exchange.buy:
+    description: Allow placing buy orders
+    default: true
+  exchange.market.buy:
+    description: Allow market buy orders
+    default: true
+  exchange.market.sell:
+    description: Allow market sell orders
+    default: true
+  exchange.cancel:
+    description: Allow cancelling own orders
+    default: true
+  exchange.history:
+    description: Allow viewing trade history
+    default: true
+  exchange.info:
+    description: Allow viewing item info
+    default: true
+  exchange.gui:
+    description: Allow opening GUI
+    default: true
+  exchange.admin:
+    description: Admin commands
+    default: op

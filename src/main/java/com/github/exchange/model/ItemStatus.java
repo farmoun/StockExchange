@@ -1,8 +1,11 @@
 package com.github.exchange.model;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.io.Serializable;
 
-public class ItemStatus {
+public class ItemStatus implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     private int itemId;
     private boolean suspended;
@@ -11,6 +14,7 @@ public class ItemStatus {
     private BigDecimal highToday;
     private BigDecimal lowToday;
     private int volumeToday;
+    private LocalDate tradingDate;
 
     public ItemStatus() {}
 
@@ -46,4 +50,7 @@ public class ItemStatus {
 
     public int getVolumeToday() { return volumeToday; }
     public void setVolumeToday(int volumeToday) { this.volumeToday = volumeToday; }
+
+    public LocalDate getTradingDate() { return tradingDate; }
+    public void setTradingDate(LocalDate tradingDate) { this.tradingDate = tradingDate; }
 }

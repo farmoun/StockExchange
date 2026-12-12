@@ -2,8 +2,10 @@ package com.github.exchange.model;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.io.Serializable;
 
-public class Order {
+public class Order implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     public enum OrderType {
         BUY, SELL
@@ -24,6 +26,8 @@ public class Order {
     private OrderStatus status;
     private Timestamp createdAt;
     private Timestamp updatedAt;
+    private BigDecimal grossTraded = BigDecimal.ZERO;
+    private BigDecimal feePaid = BigDecimal.ZERO;
 
     public Order() {}
 
@@ -82,4 +86,10 @@ public class Order {
 
     public Timestamp getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Timestamp updatedAt) { this.updatedAt = updatedAt; }
+
+    public BigDecimal getGrossTraded() { return grossTraded; }
+    public void setGrossTraded(BigDecimal grossTraded) { this.grossTraded = grossTraded; }
+
+    public BigDecimal getFeePaid() { return feePaid; }
+    public void setFeePaid(BigDecimal feePaid) { this.feePaid = feePaid; }
 }

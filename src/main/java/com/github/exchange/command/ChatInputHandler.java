@@ -1,17 +1,21 @@
 package com.github.exchange.command;
 
 import com.github.exchange.StockExchangePlugin;
+import com.github.exchange.domain.ExchangeRules;
 import com.github.exchange.model.ExchangeItem;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerKickEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.math.BigDecimal;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.BiConsumer;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class ChatInputHandler implements Listener {
 
@@ -26,18 +30,24 @@ public class ChatInputHandler implements Listener {
         public final String action; // "buy" or "sell"
         public final BigDecimal price;
         public final long timestamp;
+        public final long generation;
 
-        public ChatInputSession(ExchangeItem exchangeItem, InputStage stage, String action, BigDecimal price) {
+        public ChatInputSession(ExchangeItem exchangeItem, InputStage stage,
+                                String action, BigDecimal price, long generation) {
             this.exchangeItem = exchangeItem;
             this.stage = stage;
             this.action = action;
             this.price = price;
             this.timestamp = System.currentTimeMillis();
+            this.generation = generation;
         }
     }
 
     private final StockExchangePlugin plugin;
-    private final Map<UUID, ChatInputSession> sessions = new HashMap<>();
+    private final Map<UUID, ChatInputSession> sessions = new ConcurrentHashMap<>();
+    private final Map<UUID, ChatInputSession> pendingExecutions = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> sessionGenerations = new ConcurrentHashMap<>();
+    private final AtomicLong nextGeneration = new AtomicLong();
     private static final long TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
     public ChatInputHandler(StockExchangePlugin plugin) {
@@ -45,8 +55,12 @@ public class ChatInputHandler implements Listener {
     }
 
     public void startInput(Player player, ExchangeItem exchangeItem, String action) {
+        if (player == null || exchangeItem == null || !plugin.isEnabled()) return;
+        long generation = nextGeneration.incrementAndGet();
+        pendingExecutions.remove(player.getUniqueId());
+        sessionGenerations.put(player.getUniqueId(), generation);
         sessions.put(player.getUniqueId(), new ChatInputSession(
-                exchangeItem, InputStage.PRICE, action, null));
+                exchangeItem, InputStage.PRICE, action, null, generation));
         player.closeInventory();
         player.sendMessage("§a请输入价格（最小单位: " + plugin.getPriceTick() + "）：");
         player.sendMessage("§7输入 'cancel' 取消操作。");
@@ -54,6 +68,10 @@ public class ChatInputHandler implements Listener {
 
     @EventHandler
     public void onPlayerChat(AsyncPlayerChatEvent event) {
+        if (!plugin.isEnabled()) {
+            clearAllSessions();
+            return;
+        }
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
 
@@ -64,7 +82,8 @@ public class ChatInputHandler implements Listener {
 
         // Check timeout
         if (System.currentTimeMillis() - session.timestamp > TIMEOUT_MS) {
-            sessions.remove(uuid);
+            sessions.remove(uuid, session);
+            sessionGenerations.remove(uuid, session.generation);
             player.sendMessage("§c输入超时，操作已取消。");
             return;
         }
@@ -72,66 +91,140 @@ public class ChatInputHandler implements Listener {
         String message = event.getMessage().trim();
 
         if (message.equalsIgnoreCase("cancel")) {
-            sessions.remove(uuid);
+            sessions.remove(uuid, session);
+            sessionGenerations.remove(uuid, session.generation);
             player.sendMessage("§c操作已取消。");
             return;
         }
 
         if (session.stage == InputStage.PRICE) {
-            // Parse price
             try {
                 BigDecimal price = new BigDecimal(message);
-                if (price.compareTo(BigDecimal.valueOf(plugin.getMinPrice())) < 0 ||
-                    price.compareTo(BigDecimal.valueOf(plugin.getMaxPrice())) > 0) {
-                    player.sendMessage("§c价格必须在 " + plugin.getMinPrice() + " 到 " + plugin.getMaxPrice() + " 之间。");
+                ExchangeRules.ValidationResult validation = ExchangeRules.validatePrice(
+                        price,
+                        BigDecimal.valueOf(plugin.getMinPrice()),
+                        BigDecimal.valueOf(plugin.getMaxPrice()),
+                        BigDecimal.valueOf(plugin.getPriceTick()));
+                if (!validation.isValid()) {
+                    sendMain(player, "§c" + validation.getMessage());
                     return;
                 }
 
-                // Check price tick
-                BigDecimal remainder = price.remainder(BigDecimal.valueOf(plugin.getPriceTick()));
-                if (remainder.compareTo(BigDecimal.ZERO) != 0) {
-                    player.sendMessage("§c价格必须是 " + plugin.getPriceTick() + " 的整数倍。");
-                    return;
-                }
-
-                // Move to quantity stage
-                sessions.put(uuid, new ChatInputSession(
-                        session.exchangeItem, InputStage.QUANTITY, session.action, price));
-                player.sendMessage("§a请输入数量（最大: " + plugin.getMaxOrderQuantity() + "）：");
-                player.sendMessage("§7输入 'cancel' 取消操作。");
+                ChatInputSession next = new ChatInputSession(
+                        session.exchangeItem, InputStage.QUANTITY,
+                        session.action, price, session.generation);
+                if (!sessions.replace(uuid, session, next)) return;
+                sendMain(player, "§a请输入数量（最大: " + plugin.getMaxOrderQuantity() + "）：");
+                sendMain(player, "§7输入 'cancel' 取消操作。");
 
             } catch (NumberFormatException e) {
-                player.sendMessage("§c无效的价格格式。请输入数字。");
+                sendMain(player, "§c无效的价格格式。请输入数字。");
             }
         } else if (session.stage == InputStage.QUANTITY) {
-            // Parse quantity
             try {
                 int quantity = Integer.parseInt(message);
-                if (quantity <= 0 || quantity > plugin.getMaxOrderQuantity()) {
-                    player.sendMessage("§c数量必须在 1 到 " + plugin.getMaxOrderQuantity() + " 之间。");
+                ExchangeRules.ValidationResult validation =
+                        ExchangeRules.validateQuantity(quantity, plugin.getMaxOrderQuantity());
+                if (!validation.isValid()) {
+                    sendMain(player, "§c" + validation.getMessage());
                     return;
                 }
 
-                sessions.remove(uuid);
-
-                // Execute the order
-                String result;
-                if (session.action.equals("buy")) {
-                    result = plugin.getOrderManager().placeBuyOrder(
-                            player, session.exchangeItem, session.price, quantity);
-                } else {
-                    result = plugin.getOrderManager().placeSellOrder(
-                            player, session.exchangeItem, session.price, quantity);
+                if (!sessions.remove(uuid, session)) {
+                    return;
                 }
-                player.sendMessage(result);
+                if (!plugin.isEnabled()) {
+                    removeSession(uuid);
+                    return;
+                }
+                pendingExecutions.put(uuid, session);
+                try {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        boolean wasPending = pendingExecutions.remove(uuid, session);
+                        if (!wasPending || !isCurrent(uuid, session)
+                                || !plugin.isEnabled()) {
+                            return;
+                        }
+                        sessionGenerations.remove(uuid, session.generation);
+                        Player online = Bukkit.getPlayer(uuid);
+                        if (online == null || !online.isOnline()) return;
+                        String requiredPermission = "buy".equals(session.action)
+                                ? "exchange.buy" : "exchange.sell";
+                        if (!online.hasPermission(requiredPermission)) {
+                            online.sendMessage("§c你没有权限执行此操作。");
+                            return;
+                        }
+                        String result;
+                        if ("buy".equals(session.action)) {
+                            result = plugin.getOrderManager().placeBuyOrder(
+                                    online, session.exchangeItem, session.price, quantity);
+                        } else {
+                            result = plugin.getOrderManager().placeSellOrder(
+                                    online, session.exchangeItem, session.price, quantity);
+                        }
+                        online.sendMessage(result);
+                    });
+                } catch (IllegalStateException exception) {
+                    removeSession(uuid);
+                }
 
             } catch (NumberFormatException e) {
-                player.sendMessage("§c无效的数量格式。请输入整数。");
+                sendMain(player, "§c无效的数量格式。请输入整数。");
             }
         }
     }
 
     public void removeSession(Player player) {
-        sessions.remove(player.getUniqueId());
+        if (player != null) removeSession(player.getUniqueId());
+    }
+
+    public void removeSession(UUID uuid) {
+        if (uuid == null) return;
+        sessions.remove(uuid);
+        pendingExecutions.remove(uuid);
+        sessionGenerations.remove(uuid);
+    }
+
+    public void clearAllSessions() {
+        sessions.clear();
+        pendingExecutions.clear();
+        sessionGenerations.clear();
+    }
+
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        removeSession(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onPlayerKick(PlayerKickEvent event) {
+        removeSession(event.getPlayer());
+    }
+
+    public void cleanupExpiredSessions() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<UUID, ChatInputSession> entry : sessions.entrySet()) {
+            ChatInputSession session = entry.getValue();
+            if (now - session.timestamp <= TIMEOUT_MS) continue;
+            if (sessions.remove(entry.getKey(), session)) {
+                sessionGenerations.remove(entry.getKey(), session.generation);
+            }
+        }
+    }
+
+    private boolean isCurrent(UUID uuid, ChatInputSession session) {
+        Long generation = sessionGenerations.get(uuid);
+        return generation != null && generation.longValue() == session.generation;
+    }
+
+    private void sendMain(Player player, String message) {
+        if (!plugin.isEnabled()) return;
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline()) player.sendMessage(message);
+            });
+        } catch (IllegalStateException ignored) {
+            removeSession(player);
+        }
     }
 }

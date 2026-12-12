@@ -2,8 +2,10 @@ package com.github.exchange.model;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.io.Serializable;
 
-public class Trade {
+public class Trade implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     private int id;
     private int itemId;

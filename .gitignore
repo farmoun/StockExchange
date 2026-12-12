@@ -1,0 +1,7 @@
+.gradle/
+build/
+.idea/
+*.iml
+*.log
+release/production-backup-*/
+release/latest-production-backup.txt

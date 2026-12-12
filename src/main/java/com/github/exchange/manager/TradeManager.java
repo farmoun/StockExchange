@@ -15,9 +15,16 @@ public class TradeManager {
     }
 
     public List<Trade> getPlayerTrades(String playerUuid, int page) {
-        int limit = 20;
-        int offset = (page - 1) * limit;
-        return plugin.getStorageManager().getTradesByPlayer(playerUuid, limit, offset);
+        return getPlayerTrades(playerUuid, page, 20);
+    }
+
+    public List<Trade> getPlayerTrades(String playerUuid, int page, int pageSize) {
+        int safePage = Math.max(1, page);
+        int safePageSize = Math.max(1, pageSize);
+        long rawOffset = (long) (safePage - 1) * safePageSize;
+        int offset = rawOffset > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rawOffset;
+        return plugin.getStorageManager().getTradesByPlayer(
+                playerUuid, safePageSize + 1, offset);
     }
 
     public List<Trade> getItemTrades(int itemId, int limit) {

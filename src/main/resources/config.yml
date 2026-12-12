@@ -2,13 +2,16 @@
 
 # 数据库配置
 database:
-  type: MySQL
+  # FILE is recommended for single-server deployments. MySQL is optional.
+  type: FILE
   mysql:
     host: localhost
     port: 3306
     database: exchange
     username: root
     password: pass
+    # 首次安装为 true。完成建表/迁移后可设为 false，生产账号只需 DML 权限。
+    manage_schema: true
 
 # 交易规则
 trading:
@@ -16,13 +19,12 @@ trading:
   min_price: 0.01
   max_price: 99999999.99
   max_order_quantity: 2304   # 单笔最大数量
+  max_active_orders_per_player: 20
+  order_cooldown_millis: 500
   order_expire_days: 30      # 挂单自动过期天数（0=永不过期）
-  ignore_durability: false   # 是否忽略耐久作为同一品种
-  ignore_tags:               # 序列化时忽略的NBT标签
-    - "Unbreakable"
-    - "Damage"
+  ignore_durability: false   # 必须保持 false；完整 NBT/属性参与品种身份
 
-# 手续费（百分比或固定值，优先使用百分比）
+# 手续费（成交额 × 百分比 + 固定值）
 fees:
   buy_fee_percent: 0.001     # 买方手续费率（0.1%）
   sell_fee_percent: 0.001    # 卖方手续费率
@@ -38,7 +40,15 @@ price_limit:
 
 # GUI
 gui:
+  # Market list/detail/order book refresh in place without reopening the GUI.
+  # 0 disables live refresh; values below 20 are clamped to 20.
   update_interval_ticks: 20
+
+# FILE 存储自动备份
+backup:
+  enabled: false
+  interval_hours: 6
+  keep: 10
 
 # 版本适配（自动检测）
 version: auto

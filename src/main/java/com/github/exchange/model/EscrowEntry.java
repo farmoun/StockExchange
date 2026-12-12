@@ -1,8 +1,10 @@
 package com.github.exchange.model;
 
 import java.math.BigDecimal;
+import java.io.Serializable;
 
-public class EscrowEntry {
+public class EscrowEntry implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     public enum AssetType {
         MONEY, ITEM

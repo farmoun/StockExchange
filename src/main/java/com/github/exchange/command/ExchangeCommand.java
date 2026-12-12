@@ -8,6 +8,7 @@ import com.github.exchange.model.ItemStatus;
 import com.github.exchange.model.Order;
 import com.github.exchange.model.Trade;
 import com.github.exchange.util.ItemSerializer;
+import com.github.exchange.util.PriceFormatter;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -18,63 +19,32 @@ import org.bukkit.inventory.ItemStack;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDate;
+import java.sql.Timestamp;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 public class ExchangeCommand implements CommandExecutor, TabCompleter {
 
     private final StockExchangePlugin plugin;
+    private final AdminCommandHandler adminCommandHandler;
+    private final AnnouncementCommandHandler announcementCommandHandler;
+    private static final DateTimeFormatter SERVER_TIME_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                    .withZone(ZoneId.systemDefault());
 
     private String formatPrice(BigDecimal price) {
-        return String.format("%.2f", price);
-    }
-
-    private static class MarketSnapshot {
-        BigDecimal yesterdayClose = BigDecimal.ZERO;
-        BigDecimal todayOpen = BigDecimal.ZERO;
-        BigDecimal currentPrice = BigDecimal.ZERO;
-        BigDecimal high = BigDecimal.ZERO;
-        BigDecimal low = BigDecimal.ZERO;
-        BigDecimal changePercent = BigDecimal.ZERO;
-    }
-
-    private MarketSnapshot buildSnapshot(int itemId) {
-        MarketSnapshot s = new MarketSnapshot();
-        LocalDate today = LocalDate.now();
-        LocalDate yesterday = today.minusDays(1);
-
-        Trade yLast = plugin.getStorageManager().getLastTradeOfDate(itemId, yesterday);
-        Trade tFirst = plugin.getStorageManager().getFirstTradeOfDate(itemId, today);
-        Trade last = plugin.getTradeManager().getLastTrade(itemId);
-        ItemStatus status = plugin.getItemManager().getItemStatus(itemId);
-
-        if (yLast != null && yLast.getPrice() != null) s.yesterdayClose = yLast.getPrice();
-        if (tFirst != null && tFirst.getPrice() != null) s.todayOpen = tFirst.getPrice();
-        if (last != null && last.getPrice() != null) s.currentPrice = last.getPrice();
-        else if (s.todayOpen.compareTo(BigDecimal.ZERO) > 0) s.currentPrice = s.todayOpen;
-        else s.currentPrice = s.yesterdayClose;
-
-        if (status != null) {
-            s.high = status.getHighToday() != null ? status.getHighToday() : BigDecimal.ZERO;
-            s.low = status.getLowToday() != null ? status.getLowToday() : BigDecimal.ZERO;
-        }
-
-        if (s.yesterdayClose.compareTo(BigDecimal.ZERO) > 0) {
-            s.changePercent = s.currentPrice
-                    .divide(s.yesterdayClose, 6, RoundingMode.HALF_UP)
-                    .subtract(BigDecimal.ONE)
-                    .multiply(BigDecimal.valueOf(100))
-                    .setScale(2, RoundingMode.HALF_UP);
-        }
-        return s;
+        return PriceFormatter.format(price);
     }
 
     private String colorByCompare(BigDecimal value, BigDecimal base) {
-        if (value == null || base == null) return "§f";
+        if (value == null || base == null
+                || base.compareTo(BigDecimal.ZERO) <= 0) return "§f";
         int cmp = value.compareTo(base);
         if (cmp > 0) return "§c";
         if (cmp < 0) return "§a";
@@ -98,21 +68,32 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
         return formatPrice(v);
     }
 
+    private static String formatServerTime(Timestamp timestamp) {
+        if (timestamp == null) return "--";
+        return SERVER_TIME_FORMAT.format(timestamp.toInstant());
+    }
+
     private static final List<String> SUB_COMMANDS = Arrays.asList(
         "gui", "buy", "sell", "marketbuy", "marketsell",
         "cancel", "orders", "trades", "info", "list",
         "register", "suspend", "unsuspend", "reload", "reconnectdb", "sellhand", "announce", "announcements",
-        "withdraw", "warehouse"
+        "withdraw", "warehouse", "admin"
     );
 
     public ExchangeCommand(StockExchangePlugin plugin) {
         this.plugin = plugin;
+        this.adminCommandHandler = new AdminCommandHandler(plugin);
+        this.announcementCommandHandler = new AnnouncementCommandHandler(plugin);
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!plugin.isStorageAvailable()
-                && !(args.length > 0 && ("reload".equalsIgnoreCase(args[0]) || "reconnectdb".equalsIgnoreCase(args[0])))) {
+        boolean maintenanceCommand = args.length > 0
+                && ("reload".equalsIgnoreCase(args[0])
+                || "reconnectdb".equalsIgnoreCase(args[0])
+                || ("admin".equalsIgnoreCase(args[0]) && args.length > 1
+                && "diagnostics".equalsIgnoreCase(args[1])));
+        if (!plugin.isStorageAvailable() && !maintenanceCommand) {
             sender.sendMessage("§4[§6§lStockExchange§4]§7:§c数据库连接失败，功能暂无法使用，请联系管理员处理！");
             return true;
         }
@@ -164,6 +145,8 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             case "withdraw":
             case "warehouse":
                 return handleWarehouse(sender);
+            case "admin":
+                return handleAdmin(sender, args);
             default:
                 sendHelp(sender);
                 return true;
@@ -196,7 +179,23 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§e/se announce del <ID> §7- 删除公告");
             sender.sendMessage("§e/se announce delline <ID> §7- 删除公告最下方一行");
             sender.sendMessage("§e/se announcements §7- 查看公告列表");
+            sender.sendMessage("§e/se admin diagnostics §7- 查看存储与订单诊断");
+            sender.sendMessage("§e/se admin reconcile §7- 检查订单与托管一致性");
+            sender.sendMessage("§e/se admin backup §7- 创建 FILE 存储 ZIP 备份");
+            sender.sendMessage("§e/se admin warehouse <玩家> <品种ID> §7- 查询玩家仓库数量");
+            sender.sendMessage("§e/se admin grant <玩家> <品种ID> <数量> §7- 发放品种到玩家仓库");
+            sender.sendMessage("§e/se admin expire §7- 立即回收过期订单");
         }
+    }
+
+    private boolean handleAdmin(CommandSender sender, String[] args) {
+        return adminCommandHandler.handle(sender, args);
+    }
+
+    private boolean requirePermission(CommandSender sender, String permission) {
+        if (sender.hasPermission(permission)) return true;
+        sender.sendMessage("§c你没有权限执行此操作。");
+        return false;
     }
 
     private boolean handleGui(CommandSender sender) {
@@ -204,6 +203,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以打开GUI。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.gui")) return true;
         Player player = (Player) sender;
         ExchangeGUI.openMainMenu(plugin, player);
         return true;
@@ -214,6 +214,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.buy")) return true;
         if (args.length < 4) {
             sender.sendMessage("§c用法: /se buy <品种ID> <价格> <数量>");
             return true;
@@ -241,6 +242,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.sell")) return true;
         if (args.length < 4) {
             sender.sendMessage("§c用法: /se sell <品种ID> <价格> <数量>");
             return true;
@@ -268,6 +270,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.market.buy")) return true;
         if (args.length < 3) {
             sender.sendMessage("§c用法: /se marketbuy <品种ID> <数量>");
             return true;
@@ -294,6 +297,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.market.sell")) return true;
         if (args.length < 3) {
             sender.sendMessage("§c用法: /se marketsell <品种ID> <数量>");
             return true;
@@ -320,6 +324,11 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!sender.hasPermission("exchange.cancel")
+                && !sender.hasPermission("exchange.admin")) {
+            sender.sendMessage("§c你没有权限执行此操作。");
+            return true;
+        }
         if (args.length < 2) {
             sender.sendMessage("§c用法: /se cancel <订单ID>");
             return true;
@@ -340,6 +349,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.history")) return true;
         Player player = (Player) sender;
         List<Order> orders = plugin.getOrderManager().getPlayerOrders(player.getUniqueId().toString());
 
@@ -355,11 +365,11 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             String typeColor = order.getOrderType() == Order.OrderType.BUY ? "§c" : "§a";
             String statusColor = getStatusColor(order.getStatus());
             sender.sendMessage(String.format(
-                "§7#%d %s%s §7| %s §7| %s | 单价: %.2f | %d/%d | 剩余: %d",
+                "§7#%d %s%s §7| %s §7| %s | 单价: %.2f | %d/%d | 剩余: %d | 时间: %s",
                 order.getId(), typeColor, order.getOrderType().name(),
                 itemName, statusColor + order.getStatus().name(),
                 order.getPrice(), order.getFilledQty(), order.getQuantity(),
-                order.getRemainingQty()
+                order.getRemainingQty(), formatServerTime(order.getCreatedAt())
             ));
         }
         return true;
@@ -370,11 +380,12 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.history")) return true;
         Player player = (Player) sender;
         int page = 1;
         if (args.length >= 2) {
             try {
-                page = Integer.parseInt(args[1]);
+                page = Math.max(1, Integer.parseInt(args[1]));
             } catch (NumberFormatException ignored) {}
         }
 
@@ -384,6 +395,8 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§7没有成交记录。");
             return true;
         }
+        boolean hasNext = trades.size() > 20;
+        if (hasNext) trades = new ArrayList<>(trades.subList(0, 20));
 
         sender.sendMessage("§6===== 成交记录 (第" + page + "页) =====");
         for (Trade trade : trades) {
@@ -391,17 +404,23 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             String itemName = item != null ? item.getDisplayName() : "ID:" + trade.getItemId();
             String role = trade.getBuyerUuid().equals(player.getUniqueId().toString()) ? "§c买入" : "§a卖出";
             sender.sendMessage(String.format(
-                "§7#%d %s §7| %s | 单价: %.2f | 数量: %d | 总额: %.2f | 手续费: %.2f",
+                "§7#%d %s §7| %s | 单价: %.2f | 数量: %d | 总额: %.2f | 手续费: %.2f | 时间: %s",
                 trade.getId(), role, itemName,
                 trade.getPrice(), trade.getQuantity(), trade.getTotalAmount(),
-                trade.getBuyerUuid().equals(player.getUniqueId().toString()) ? trade.getBuyerFee() : trade.getSellerFee()
+                trade.getBuyerUuid().equals(player.getUniqueId().toString())
+                        ? trade.getBuyerFee() : trade.getSellerFee(),
+                formatServerTime(trade.getTradedAt())
             ));
+        }
+        if (hasNext) {
+            sender.sendMessage("§7使用 /se trades " + (page + 1) + " 查看下一页。");
         }
         return true;
     }
 
     // Bug 7: /exchange info display without player ID, formatted like #5 (buy5/sell5)
     private boolean handleInfo(CommandSender sender, String[] args) {
+        if (!requirePermission(sender, "exchange.info")) return true;
         if (args.length < 2) {
             sender.sendMessage("§c用法: /se info <品种ID>");
             return true;
@@ -416,7 +435,8 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
 
             ItemStatus status = plugin.getItemManager().getItemStatus(itemId);
             Trade lastTrade = plugin.getTradeManager().getLastTrade(itemId);
-            MarketSnapshot snap = buildSnapshot(itemId);
+            com.github.exchange.view.MarketSnapshot snap =
+                    plugin.getMarketViewService().getSnapshot(itemId);
 
             sender.sendMessage("§6===== 品种信息 #" + itemId + " =====");
             sender.sendMessage("§7名称: §f" + item.getDisplayName());
@@ -424,43 +444,43 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             if (status != null) {
                 String suspendStatus = status.isSuspended() ? "§c停牌" : "§a正常";
                 sender.sendMessage("§7状态: " + suspendStatus);
-                BigDecimal reference = snap.yesterdayClose;
-                String currentColor = colorByCompare(snap.currentPrice, reference);
-                BigDecimal change = snap.currentPrice.subtract(reference).setScale(2, RoundingMode.HALF_UP);
-                sender.sendMessage("§7现价: " + currentColor + formatPrice(snap.currentPrice) + "§7(" + currentColor + formatSigned(change) + "§7)");
-                sender.sendMessage("§7昨收: §f" + formatPrice(snap.yesterdayClose));
-                sender.sendMessage("§7今开: " + colorByCompare(snap.todayOpen, reference) + formatPrice(snap.todayOpen));
-                sender.sendMessage("§7最高: " + colorByCompare(snap.high, reference) + formatPrice(snap.high));
-                sender.sendMessage("§7最低: " + colorByCompare(snap.low, reference) + formatPrice(snap.low));
+                BigDecimal reference = snap.getYesterdayClose();
+                String currentColor = colorByCompare(snap.getCurrentPrice(), reference);
+                BigDecimal change = snap.getCurrentPrice().subtract(reference).setScale(2, RoundingMode.HALF_UP);
+                sender.sendMessage("§7现价: " + currentColor + formatPrice(snap.getCurrentPrice()) + "§7(" + currentColor + formatSigned(change) + "§7)");
+                sender.sendMessage("§7昨收: §f" + formatPrice(snap.getYesterdayClose()));
+                sender.sendMessage("§7今开: " + colorByCompare(snap.getTodayOpen(), reference) + formatPrice(snap.getTodayOpen()));
+                sender.sendMessage("§7最高: " + colorByCompare(snap.getHigh(), reference) + formatPrice(snap.getHigh()));
+                sender.sendMessage("§7最低: " + colorByCompare(snap.getLow(), reference) + formatPrice(snap.getLow()));
                 sender.sendMessage("§7成交量: §f" + status.getVolumeToday());
             } else {
-                BigDecimal reference = snap.yesterdayClose;
-                String currentColor = colorByCompare(snap.currentPrice, reference);
-                BigDecimal change = snap.currentPrice.subtract(reference).setScale(2, RoundingMode.HALF_UP);
-                sender.sendMessage("§7现价: " + currentColor + formatPrice(snap.currentPrice) + "§7(" + currentColor + formatSigned(change) + "§7)");
-                sender.sendMessage("§7昨收: §f" + formatPrice(snap.yesterdayClose));
-                sender.sendMessage("§7今开: " + colorByCompare(snap.todayOpen, reference) + formatPrice(snap.todayOpen));
-                sender.sendMessage("§7最高: " + colorByCompare(snap.high, reference) + formatPrice(snap.high));
-                sender.sendMessage("§7最低: " + colorByCompare(snap.low, reference) + formatPrice(snap.low));
+                BigDecimal reference = snap.getYesterdayClose();
+                String currentColor = colorByCompare(snap.getCurrentPrice(), reference);
+                BigDecimal change = snap.getCurrentPrice().subtract(reference).setScale(2, RoundingMode.HALF_UP);
+                sender.sendMessage("§7现价: " + currentColor + formatPrice(snap.getCurrentPrice()) + "§7(" + currentColor + formatSigned(change) + "§7)");
+                sender.sendMessage("§7昨收: §f" + formatPrice(snap.getYesterdayClose()));
+                sender.sendMessage("§7今开: " + colorByCompare(snap.getTodayOpen(), reference) + formatPrice(snap.getTodayOpen()));
+                sender.sendMessage("§7最高: " + colorByCompare(snap.getHigh(), reference) + formatPrice(snap.getHigh()));
+                sender.sendMessage("§7最低: " + colorByCompare(snap.getLow(), reference) + formatPrice(snap.getLow()));
             }
 
-            if (snap.yesterdayClose.compareTo(BigDecimal.ZERO) > 0) {
-                BigDecimal percent = snap.currentPrice
-                        .divide(snap.yesterdayClose, 6, RoundingMode.HALF_UP)
+            if (snap.getYesterdayClose().compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal percent = snap.getCurrentPrice()
+                        .divide(snap.getYesterdayClose(), 6, RoundingMode.HALF_UP)
                         .subtract(BigDecimal.ONE)
                         .multiply(BigDecimal.valueOf(100))
                         .setScale(2, RoundingMode.HALF_UP);
-                String color = colorByCompare(snap.currentPrice, snap.yesterdayClose);
+                String color = colorByCompare(snap.getCurrentPrice(), snap.getYesterdayClose());
                 sender.sendMessage("§7涨跌幅: " + color + formatSigned(percent) + "%");
             } else {
                 sender.sendMessage("§7涨跌幅: §f0.00%");
             }
             if (lastTrade != null) {
-                String priceColor = colorByCompare(lastTrade.getPrice(), snap.yesterdayClose);
+                String priceColor = colorByCompare(lastTrade.getPrice(), snap.getYesterdayClose());
                 sender.sendMessage("§7最新成交: " + priceColor + "单价 " + formatPrice(lastTrade.getPrice()) + " x " + lastTrade.getQuantity());
             }
 
-            // Bug 7: Show buy/sell 10档 without player ID, formatted like #5
+            // Buy is red and sell is green across command and GUI output.
             List<OrderManager.PriceLevel> buyLevels = plugin.getOrderManager().getAggregatedPriceLevels(itemId, Order.OrderType.BUY);
             List<OrderManager.PriceLevel> sellLevels = plugin.getOrderManager().getAggregatedPriceLevels(itemId, Order.OrderType.SELL);
 
@@ -472,7 +492,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
                 for (int i = sellCount - 1; i >= 0; i--) {
                     OrderManager.PriceLevel o = sellLevels.get(i);
                     int level = i + 1;
-                    sender.sendMessage("§c卖" + level + " " + formatPrice(o.getPrice()) + "元 " + o.getTotalQuantity() + "个");
+                    sender.sendMessage("§a卖" + level + " " + formatPrice(o.getPrice()) + "元 " + o.getTotalQuantity() + "个");
                 }
             }
             sender.sendMessage("§7------------------");
@@ -482,7 +502,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
                 for (int i = 0; i < buyCount; i++) {
                     OrderManager.PriceLevel o = buyLevels.get(i);
                     int level = i + 1;
-                    sender.sendMessage("§a买" + level + " " + formatPrice(o.getPrice()) + "元 " + o.getTotalQuantity() + "个");
+                    sender.sendMessage("§c买" + level + " " + formatPrice(o.getPrice()) + "元 " + o.getTotalQuantity() + "个");
                 }
             }
         } catch (NumberFormatException e) {
@@ -492,6 +512,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean handleList(CommandSender sender) {
+        if (!requirePermission(sender, "exchange.info")) return true;
         List<ExchangeItem> items = plugin.getItemManager().getAllItems();
         if (items.isEmpty()) {
             sender.sendMessage("§7没有已上市的品种。");
@@ -555,8 +576,9 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             status.setSuspended(true);
-            plugin.getItemManager().updateItemStatus(status);
-            sender.sendMessage("§a品种 #" + itemId + " 已停牌。");
+            sender.sendMessage(plugin.getItemManager().updateItemStatus(status)
+                    ? "§a品种 #" + itemId + " 已停牌。"
+                    : "§c停牌状态保存失败。");
         } catch (NumberFormatException e) {
             sender.sendMessage("§c无效的品种ID。");
         }
@@ -580,8 +602,9 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             status.setSuspended(false);
-            plugin.getItemManager().updateItemStatus(status);
-            sender.sendMessage("§a品种 #" + itemId + " 已复牌。");
+            sender.sendMessage(plugin.getItemManager().updateItemStatus(status)
+                    ? "§a品种 #" + itemId + " 已复牌。"
+                    : "§c复牌状态保存失败。");
         } catch (NumberFormatException e) {
             sender.sendMessage("§c无效的品种ID。");
         }
@@ -623,6 +646,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.sell")) return true;
         if (args.length < 3) {
             sender.sendMessage("§c用法: /se sellhand <价格> <数量>");
             return true;
@@ -635,9 +659,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
         }
 
         // Find matching exchange item
-        String material = handItem.getType().name();
-        String nbtHash = ItemSerializer.calculateNbtHash(handItem);
-        ExchangeItem exchangeItem = plugin.getStorageManager().getExchangeItemByHash(material, nbtHash);
+        ExchangeItem exchangeItem = plugin.getItemManager().findMatchingItem(handItem);
 
         if (exchangeItem == null) {
             sender.sendMessage("§c该物品不是上市品种。");
@@ -656,138 +678,11 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean handleAnnounce(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("exchange.admin")) {
-            sender.sendMessage("§c你没有权限执行此操作。");
-            return true;
-        }
-        if (args.length < 3) {
-            sender.sendMessage("§c用法: /se announce <add|edit|del> ...");
-            return true;
-        }
-
-        String action = args[1].toLowerCase();
-        switch (action) {
-            case "add": {
-                String content = String.join(" ", Arrays.copyOfRange(args, 2, args.length)).trim();
-                if (content.isEmpty()) {
-                    sender.sendMessage("§c用法: /se announce add <内容>");
-                    return true;
-                }
-                int id = plugin.addAnnouncement(content);
-                sender.sendMessage("§a公告已创建，ID: " + id);
-                break;
-            }
-            case "addline": {
-                if (args.length < 4) {
-                    sender.sendMessage("§c用法: /se announce addline <ID> <内容>");
-                    return true;
-                }
-                try {
-                    int id = Integer.parseInt(args[2]);
-                    String content = String.join(" ", Arrays.copyOfRange(args, 3, args.length)).trim();
-                    if (content.isEmpty()) {
-                        sender.sendMessage("§c内容不能为空。");
-                        return true;
-                    }
-                    List<String> anns = plugin.getAnnouncements();
-                    if (id <= 0 || id > anns.size()) {
-                        sender.sendMessage("§c公告ID不存在: " + id);
-                        return true;
-                    }
-                    String updated = anns.get(id - 1) + "\n" + content;
-                    plugin.editAnnouncement(id, updated);
-                    sender.sendMessage("§a公告 #" + id + " 已追加一行。");
-                } catch (NumberFormatException e) {
-                    sender.sendMessage("§c公告ID必须是数字。");
-                }
-                break;
-            }
-            case "delline":
-            case "popline": {
-                if (args.length < 3) {
-                    sender.sendMessage("§c用法: /se announce delline <ID>");
-                    return true;
-                }
-                try {
-                    int id = Integer.parseInt(args[2]);
-                    List<String> anns = plugin.getAnnouncements();
-                    if (id <= 0 || id > anns.size()) {
-                        sender.sendMessage("§c公告ID不存在: " + id);
-                        return true;
-                    }
-                    String old = anns.get(id - 1);
-                    String[] lines = old.split("\\n");
-                    if (lines.length <= 1) {
-                        sender.sendMessage("§c该公告只有一行，无法再删除最下方一行。");
-                        return true;
-                    }
-                    StringBuilder sb = new StringBuilder();
-                    for (int i = 0; i < lines.length - 1; i++) {
-                        if (i > 0) sb.append("\n");
-                        sb.append(lines[i]);
-                    }
-                    plugin.editAnnouncement(id, sb.toString());
-                    sender.sendMessage("§a公告 #" + id + " 已删除最下方一行。");
-                } catch (NumberFormatException e) {
-                    sender.sendMessage("§c公告ID必须是数字。");
-                }
-                break;
-            }
-            case "edit": {
-                if (args.length < 4) {
-                    sender.sendMessage("§c用法: /se announce edit <ID> <内容>");
-                    return true;
-                }
-                try {
-                    int id = Integer.parseInt(args[2]);
-                    String content = String.join(" ", Arrays.copyOfRange(args, 3, args.length)).trim();
-                    if (content.isEmpty()) {
-                        sender.sendMessage("§c内容不能为空。");
-                        return true;
-                    }
-                    if (plugin.editAnnouncement(id, content)) {
-                        sender.sendMessage("§a公告 #" + id + " 已更新。");
-                    } else {
-                        sender.sendMessage("§c公告ID不存在: " + id);
-                    }
-                } catch (NumberFormatException e) {
-                    sender.sendMessage("§c公告ID必须是数字。");
-                }
-                break;
-            }
-            case "del":
-            case "delete":
-            case "remove": {
-                try {
-                    int id = Integer.parseInt(args[2]);
-                    if (plugin.deleteAnnouncement(id)) {
-                        sender.sendMessage("§a公告 #" + id + " 已删除。");
-                    } else {
-                        sender.sendMessage("§c公告ID不存在: " + id);
-                    }
-                } catch (NumberFormatException e) {
-                    sender.sendMessage("§c公告ID必须是数字。");
-                }
-                break;
-            }
-            default:
-                sender.sendMessage("§c用法: /se announce <add|addline|edit|del|delline> ...");
-                break;
-        }
-        return true;
+        return announcementCommandHandler.handleAdmin(sender, args);
     }
 
     private boolean handleAnnouncements(CommandSender sender) {
-        List<String> announcements = plugin.getAnnouncements();
-        if (announcements.isEmpty()) {
-            sender.sendMessage("§7当前没有公告。");
-            return true;
-        }
-        sender.sendMessage("§6===== 公告列表 =====");
-        for (int i = 0; i < announcements.size(); i++) {
-            sender.sendMessage("§e#" + (i + 1) + " §f" + announcements.get(i));
-        }
-        return true;
+        return announcementCommandHandler.list(sender);
     }
 
     // Bug 8: Warehouse withdraw command
@@ -796,6 +691,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c只有玩家可以执行此操作。");
             return true;
         }
+        if (!requirePermission(sender, "exchange.gui")) return true;
         Player player = (Player) sender;
         ExchangeGUI.openWarehouse(plugin, player);
         return true;

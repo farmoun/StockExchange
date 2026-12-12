@@ -3,7 +3,11 @@ plugins {
 }
 
 group = 'com.github.exchange'
-version = '1.0-SNAPSHOT'
+version = '2.0.0'
+
+def spigotJarPath = findProperty('spigotJar')
+        ?: System.getenv('SPIGOT_JAR')
+        ?: 'E:/mc/我的世界/服务器/1112.jar'
 
 repositories {
     maven {
@@ -30,9 +34,78 @@ repositories {
 }
 
 dependencies {
-    compileOnly files("E:/mc/我的世界/端/斗罗端服V200130/斗罗端服V200130/斗罗端/1112.jar")
+    compileOnly files(spigotJarPath)
     compileOnly "com.github.MilkBowl:VaultAPI:1.7"
     implementation "mysql:mysql-connector-java:8.0.33"
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+}
+
+def minecraftCompatibilityTargets = [
+        '1122': [minecraftVersion: '1.12.2', api: 'org.spigotmc:spigot-api:1.12.2-R0.1-SNAPSHOT'],
+        '1165': [minecraftVersion: '1.16.5', api: 'org.spigotmc:spigot-api:1.16.5-R0.1-SNAPSHOT'],
+        '1182': [minecraftVersion: '1.18.2', api: 'org.spigotmc:spigot-api:1.18.2-R0.1-SNAPSHOT'],
+        '1201': [minecraftVersion: '1.20.1', api: 'org.spigotmc:spigot-api:1.20.1-R0.1-SNAPSHOT'],
+        '1211': [minecraftVersion: '1.21.1', api: 'org.spigotmc:spigot-api:1.21.1-R0.1-SNAPSHOT']
+]
+def minecraftCompatibilityTasks = []
+
+minecraftCompatibilityTargets.each { taskSuffix, target ->
+    def compatibilityClasspath = configurations.create("minecraft${taskSuffix}CompileClasspath") {
+        canBeConsumed = false
+        canBeResolved = true
+        description = "Compile classpath for Minecraft ${target.minecraftVersion}"
+    }
+    dependencies.add(compatibilityClasspath.name, target.api) {
+        // 1.12.2's legacy bungeecord-chat snapshot is no longer present in the
+        // configured public repositories. The plugin does not reference it.
+        if (taskSuffix == '1122') transitive = false
+    }
+    dependencies.add(compatibilityClasspath.name, 'com.github.MilkBowl:VaultAPI:1.7') {
+        // The Vault POM can bring in an unrelated Bukkit generation. The target API above is authoritative.
+        transitive = false
+    }
+
+    def verificationTask = tasks.register("verifyMinecraft${taskSuffix}", JavaCompile) {
+        group = 'verification'
+        description = "Compile all main Java sources against the Minecraft ${target.minecraftVersion} Spigot API"
+        source = project.sourceSets.main.java
+        classpath = compatibilityClasspath
+        destinationDirectory.set(project.layout.buildDirectory.dir("compat/${target.minecraftVersion}/classes"))
+        sourceCompatibility = '1.8'
+        targetCompatibility = '1.8'
+        options.release.set(8)
+        options.encoding = 'UTF-8'
+        options.incremental = false
+        outputs.upToDateWhen { false }
+
+        doFirst {
+            if (JavaVersion.current() < JavaVersion.VERSION_21) {
+                throw new GradleException(
+                        "Minecraft compatibility verification requires JDK 21 or newer. " +
+                                "Run scripts/verify-minecraft-compat.ps1 or scripts/verify-minecraft-compat.sh " +
+                                "to use eclipse-temurin:21-jdk automatically."
+                )
+            }
+            logger.lifecycle("[compat] Minecraft ${target.minecraftVersion}: compiling " +
+                    "${project.sourceSets.main.java.files.size()} Java sources against ${target.api}")
+        }
+        doLast {
+            logger.lifecycle("[compat] Minecraft ${target.minecraftVersion}: PASS")
+        }
+    }
+    minecraftCompatibilityTasks.add(verificationTask)
+}
+
+tasks.register('verifyMinecraftCompatibility') {
+    group = 'verification'
+    description = 'Compile all main Java sources against Minecraft 1.16.5, 1.18.2, and 1.20.1 Spigot APIs'
+    dependsOn minecraftCompatibilityTasks
+}
+
+tasks.register('printSpigotJar') {
+    doLast {
+        println "Spigot compile dependency: ${spigotJarPath}"
+    }
 }
 
 def targetJavaVersion = 8
@@ -50,6 +123,10 @@ tasks.withType(JavaCompile).configureEach {
     if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
         options.release.set(targetJavaVersion)
     }
+}
+
+test {
+    useJUnitPlatform()
 }
 
 processResources {

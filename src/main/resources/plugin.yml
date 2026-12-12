@@ -1,15 +1,16 @@
 name: StockExchange
-version: 1.0.0
+version: '${version}'
 main: com.github.exchange.StockExchangePlugin
 depend: [Vault]
 softdepend: []
 author: FarMoun
 description: A realistic stock exchange plugin for Minecraft
+api-version: '1.13'
 
 commands:
   se:
     description: Main stock exchange command
-    aliases: [exchange, ex, stock]
+    aliases: [ex, stock]
     usage: "/se <subcommand> [args]"
   exchange:
     description: Main stock exchange command (explicit entry for compatibility)
